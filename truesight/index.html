@@ -536,7 +536,8 @@ function fuse(){
   if(S.cm.score>=.6&&(S.ela.score>=.6||S.noise.score>=.6))s=Math.max(s,.82);
   if(S.meta.ai)s=Math.max(s,.92);
   S.checks=C;S.score=Math.round(clamp(s)*100);
-  S.verdict=S.meta.ai?['AI-generated image','var(--crit)','crit']:S.graphic?['Not a camera photo','var(--warn)','warn']:S.score>=60?['Likely manipulated','var(--crit)','crit']:S.score>=35?['Inconclusive: needs review','var(--warn)','warn']:['Likely authentic','var(--sig)','ok'];
+  S.verdict=S.meta.ai?['AI-generated image','var(--crit)','crit']:S.graphic?['Not a camera photo','var(--warn)','warn']:S.score>=60?['Likely manipulated','var(--crit)','crit']:S.score>=35?['Inconclusive: needs review','var(--warn)','warn']:S.meta.exif.Make||S.meta.exif.Model?['Likely authentic','var(--sig)','ok']:['No evidence found: source unverified','var(--warn)','warn'];
+  S.unverified=!S.meta.ai&&!S.graphic&&S.score<35&&!(S.meta.exif.Make||S.meta.exif.Model);
   buildHeat()}
 
 function buildHeat(){
@@ -560,7 +561,7 @@ function setGauge(v,col){const arc=$('#garc'),L=Math.PI*70;if(v==null){arc.setAt
 const colOf=s=>s>=.6?'var(--crit)':s>=.35?'var(--warn)':'var(--sig)';
 function renderResults(){
   const col=getComputedStyle(document.documentElement).getPropertyValue(S.verdict[1].slice(4,-1)).trim();
-  setGauge(S.score,col);$('#vlabel').textContent=S.verdict[0];$('#vlabel').style.color=S.verdict[1];$('#vsub').textContent='Manipulation score '+S.score+'/100 · '+S.name;
+  setGauge(S.score,col);$('#vlabel').textContent=S.verdict[0];$('#vlabel').style.color=S.verdict[1];$('#vsub').textContent='Manipulation score '+S.score+'/100 · '+S.name;if(S.unverified){$('#gnum').textContent='?';$('#vsub').textContent='Origin cannot be proven without the original file · '+S.name}
   $('#checks').innerHTML=S.checks.map(c=>`<div class="ck" data-k="${c.k}" role="button" tabindex="0"><b>${c.name}</b><em style="color:${colOf(c.s)}">${Math.round(c.s*100)}</em><div class="track"><i style="background:${colOf(c.s)};width:0" data-w="${Math.max(3,c.s*100)}%"></i></div><span>${esc(c.d)}</span></div>`).join('');
   requestAnimationFrame(()=>$$('#checks .track i').forEach(i=>i.style.width=i.dataset.w));
   $$('#checks .ck').forEach(el=>{const go=()=>{const k=el.dataset.k;setMode(k==='meta'?'orig':k)};el.onclick=go;el.onkeydown=e=>{if(e.key==='Enter')go()}});
@@ -570,7 +571,8 @@ function renderResults(){
   S.checks.filter(c=>c.s>=.2).sort((a,b)=>b.s-a.s).forEach(c=>f.push(`<b>${c.name}:</b> ${esc(c.d)}`));
   if(S.meta.quality)f.push(`JPEG quality estimated at ${S.meta.quality}%${S.meta.quality<80?', which suggests the image has been recompressed (e.g. shared through social media)':''}.`);
   if(S.graphic)f.unshift('This file looks like a screenshot, graphic or document rather than a camera photo. Photo forensic checks (error level, noise, clone) do not apply to it, so only the metadata was judged. To check a screenshot of a chat or post, find and examine the original photo or video it shows.');
-  f.push(S.graphic?'Recommendation: verify the content through its original source.':S.score>=60?'Recommendation: treat as manipulated. Do not circulate; trace the original source and escalate for verification.':S.score>=35?'Recommendation: inconclusive. Obtain the original file from the source and re-examine.':'Recommendation: no evidence of manipulation found. Confirm the source before relying on the image.');
+  if(S.unverified)f.unshift('No sign of editing was found, but the file carries no camera or AI label, so its origin cannot be proven. This is typical of images forwarded on WhatsApp or screenshotted, which removes AI labels. It is NOT confirmed as a real photo: obtain the original file from the source and examine that.');
+  f.push(S.graphic||S.unverified?'Recommendation: do not treat as genuine until the original file is obtained and examined.':S.score>=60?'Recommendation: treat as manipulated. Do not circulate; trace the original source and escalate for verification.':S.score>=35?'Recommendation: inconclusive. Obtain the original file from the source and re-examine.':'Recommendation: no evidence of manipulation found. Confirm the source before relying on the image.');
   $('#finds').innerHTML=f.map(x=>`<li>${x}</li>`).join('');
   const ex=S.meta.exif,rows=[['File',esc(S.name)],['Source',esc(S.source)],['Format',S.meta.fmt+(S.meta.quality?` · quality ≈${S.meta.quality}%`:'')],['Dimensions',`${S.ow} × ${S.oh} px`],['Size',fmtB(S.size)],['SHA-256',`<code>${S.hash}</code>`],['Camera',esc([ex.Make,ex.Model].filter(Boolean).join(' ')||'Not recorded')],['Captured',esc(ex.DateTimeOriginal||'Not recorded')],['Software',esc(ex.Software||S.meta.editor||'Not recorded')],['GPS',ex.GPS?'Present in file':'None'],['AI signature',S.meta.ai?`<span class="tag t-crit">${esc(S.meta.ai)}</span>`:'<span class="tag t-ok">None found</span>'],['Examined',S.time.toLocaleString('en-GB')]];
   $('#meta').innerHTML='<tbody>'+rows.map(r=>`<tr><th>${r[0]}</th><td>${r[1]}</td></tr>`).join('')+'</tbody>';
