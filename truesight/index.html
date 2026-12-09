@@ -383,6 +383,9 @@ function metadata(bytes){
   if(!ai&&!m.c2pa&&!(m.exif.Make||m.exif.Model))why+=' If you suspect AI, find the original file: screenshots and WhatsApp remove AI labels.';
   m.ai=ai?ai[0].replace(/\0/g,''):null;m.editor=edit?edit[0]:null;m.score=s;m.why=why;return m}
 
+/* ---------- AI provenance signatures (images, audio, video) ---------- */
+const AI_SIG=/compositeWithTrainedAlgorithmicMedia|trainedAlgorithmicMedia|ChatGPT|OpenAI|DALL[·· -]?E|gpt-image|GPT-4o|Adobe Firefly|Midjourney|Stable[ -]Diffusion|stable-diffusion|ComfyUI|NovelAI|Imagen|Gemini|SynthID|Google Veo|Microsoft Designer|Bing Image Creator|Meta AI|Leonardo\.Ai|Ideogram|FLUX\.1|Runway|Kling|Pika Labs|Luma AI|Dream Machine|HeyGen|Synthesia|DeepFaceLab|FaceFusion|ElevenLabs|elevenlabs\.io|Resemble AI|Murf\.ai|WellSaid|Speechify|suno\.com|Suno AI|udio\.com|VALL-E|Negative prompt|"workflow"|parameters\0/;
+function sigScan(bytes){const all=bytes.subarray(0,Math.min(bytes.length,209715200));let txt='';for(let i=0;i<all.length;i+=8192)txt+=String.fromCharCode.apply(null,all.subarray(i,i+8192));const m=txt.match(AI_SIG);return{ai:m?m[0].replace(/\0/g,''):null,c2pa:/c2pa|jumbf/i.test(txt)}}
 /* ---------- analysers ---------- */
 function ringMed(a,bw,bh,R){const out=new Float32Array(a.length),t=[];for(let y=0;y<bh;y++)for(let x=0;x<bw;x++){t.length=0;for(let dy=-R;dy<=R;dy++)for(let dx=-R;dx<=R;dx++){if(Math.max(Math.abs(dx),Math.abs(dy))<R-1)continue;const Y=y+dy,X=x+dx;if(Y>=0&&Y<bh&&X>=0&&X<bw)t.push(a[Y*bw+X])}out[y*bw+x]=median(t)}return out}
 function bigCluster(F,bw,bh){const seen=new Uint8Array(F.length);let best=0;for(let i=0;i<F.length;i++){if(!F[i]||seen[i])continue;const st=[i];seen[i]=1;let c=0;while(st.length){const k=st.pop();c++;const x=k%bw,y=k/bw|0;for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const X=x+dx,Y=y+dy,q=Y*bw+X;if(X>=0&&Y>=0&&X<bw&&Y<bh&&F[q]&&!seen[q]){seen[q]=1;st.push(q)}}}best=Math.max(best,c)}return best/(F.length||1)}
@@ -534,7 +537,7 @@ function fuse(){
   let s=C.reduce((a,c)=>a+c.w*c.s,0);
   if(Math.max(S.ela.score,S.cm.score)>=.85)s=Math.max(s,.68);
   if(S.cm.score>=.6&&(S.ela.score>=.6||S.noise.score>=.6))s=Math.max(s,.82);
-  if(S.meta.ai)s=Math.max(s,.92);
+  if(S.meta.ai)s=Math.max(s,S.meta.c2pa?.97:.95);
   S.checks=C;S.score=Math.round(clamp(s)*100);
   S.verdict=S.meta.ai?['AI-generated image','var(--crit)','crit']:S.graphic?['Not a camera photo','var(--warn)','warn']:S.score>=60?['Likely manipulated','var(--crit)','crit']:S.score>=35?['Inconclusive: needs review','var(--warn)','warn']:S.meta.exif.Make||S.meta.exif.Model?['Likely authentic','var(--sig)','ok']:['No evidence found: source unverified','var(--warn)','warn'];
   S.unverified=!S.meta.ai&&!S.graphic&&S.score<35&&!(S.meta.exif.Make||S.meta.exif.Model);
@@ -628,12 +631,13 @@ async function scanFrames(src){
     const mL=median(raw.map(r=>r.lev))||1,mE=median(raw.map(r=>r.ela))||1,mN=median(raw.map(r=>r.nfr)),mF=median(raw.map(r=>r.efr));
     V.frames=raw.map(r=>({...r,s:clamp(.15*r.ef+.1*r.nf+.75*clamp(Math.abs(r.lev-mL)/mL*1.6+Math.abs(r.ela-mE)/mE*1.2+Math.max(0,r.nfr-mN)*30+Math.max(0,r.efr-mF)*30))}));
     const top=[...V.frames].sort((a,b)=>b.s-a.s).slice(0,3),vs=Math.round(top.reduce((a,f)=>a+f.s,0)/3*100),fl=V.frames.filter(f=>f.s>=.6).length;
-    const label=vs>=60?['Likely manipulated','crit']:vs>=35?['Inconclusive: needs review','warn']:['No frame anomalies','ok'];
-    $('#vVerdict').textContent=label[0];$('#vVerdict').style.color=vs>=60?'var(--crit)':vs>=35?'var(--warn)':'var(--sig)';
-    V.res={name:src.name,source:src.source,size:src.size,hash:src.hash,dur:src.dur,score:vs,flagged:fl,n,time:new Date(),label};
-    logExam('Video',src.name,src.hash,vs,label[0],label[1]);
+    let vsF=vs;if(src.ai)vsF=Math.max(vs,src.c2pa?97:95);
+    const label=src.ai?['AI-generated video','crit']:vs>=60?['Likely manipulated','crit']:vs>=35?['Inconclusive: needs review','warn']:['No frame anomalies','ok'];
+    $('#vVerdict').textContent=label[0];$('#vVerdict').style.color=src.ai||vs>=60?'var(--crit)':vs>=35?'var(--warn)':'var(--sig)';
+    V.res={name:src.name,source:src.source,size:src.size,hash:src.hash,dur:src.dur,score:vsF,ai:src.ai,flagged:fl,n,time:new Date(),label};
+    logExam('Video',src.name,src.hash,vsF,label[0],label[1]);
     const fts=V.frames.filter(f=>f.s>=.6).map(f=>f.t.toFixed(1)+'s');
-    $('#vVsub').textContent=`Score ${vs}/100 · ${fl} of ${n} frames above threshold${fts.length?' ('+fts.slice(0,6).join(', ')+')':''} · ${src.name}`;
+    $('#vVsub').textContent=`${src.ai?`AI-generator signature in the file: "${src.ai}"${src.c2pa?' (Content Credentials)':''} · `:''}Score ${vsF}/100 · ${fl} of ${n} frames above threshold${fts.length?' ('+fts.slice(0,6).join(', ')+')':''} · ${src.name}`;
     $('#frames').innerHTML=V.frames.map((fr,i)=>`<button class="fr${fr.s>=.6?' flag':''}" data-i="${i}"><img src="${fr.thumb}" alt="Frame at ${fr.t.toFixed(1)} seconds"><span><b>${fr.t.toFixed(1)}s</b><b>${Math.round(fr.s*100)}</b></span></button>`).join('');
     $$('.fr').forEach(b=>b.onclick=async()=>{const i=+b.dataset.i,fr=V.frames[i];show('image');examine(await src.full(i),`${src.name} @ ${fr.t.toFixed(2)}s`,'Frame extracted from video')});
     drawVChart();
@@ -645,7 +649,8 @@ $('#vidIn').onchange=async e=>{
   $('#vVerdict').textContent='Opening clip…';
   try{await new Promise((r,j)=>{v.onloadeddata=r;v.onerror=()=>j(new Error('This browser cannot decode the clip. Try MP4 (H.264).'))})}catch(err){$('#vVerdict').textContent='Could not scan clip';$('#vVsub').textContent=err.message;return}
   const d=v.duration,sc=Math.min(1,640/v.videoWidth),W=Math.round(v.videoWidth*sc),H=Math.round(v.videoHeight*sc),c=mkCanvas(W,H),x=c.getContext('2d',{willReadFrequently:true});
-  await scanFrames({name:f.name,source:'Uploaded by examiner',size:f.size,hash:await sha(await f.arrayBuffer()),dur:d,n:16,
+  const vb=new Uint8Array(await f.arrayBuffer()),vsg=sigScan(vb);
+  await scanFrames({name:f.name,source:'Uploaded by examiner',size:f.size,hash:await sha(vb),ai:vsg.ai,c2pa:vsg.c2pa,dur:d,n:16,
     grab:async i=>{const t=d*(i+.5)/16;await seek(v,t);x.drawImage(v,0,0,W,H);return{t,c}},
     full:async i=>{await seek(v,d*(i+.5)/16);const c2=mkCanvas(v.videoWidth,v.videoHeight);c2.getContext('2d').drawImage(v,0,0);return toBlob(c2,'image/png')}})};
 async function demoVideo(){
@@ -747,13 +752,13 @@ async function analyzeAudio(blob,name,source){
       const all=P.map(stOf),m=all.reduce((a,b)=>a+b,0)/all.length,gsd=Math.sqrt(all.reduce((a,b)=>a+(b-m)**2,0)/all.length);
       piS=vw?clamp(fw/vw*1.6):0;if(gsd<.8)piS=Math.max(piS,.7);
       piD=piS>=.2?`Voice pitch is unnaturally flat in ${fw} of ${vw} voiced seconds (robotic monotone). Human speech constantly rises and falls; cloned and text-to-speech voices are often flatter.`:`Natural pitch movement (about ${gsd.toFixed(1)} semitones of variation, median ${Math.round(mf)} Hz).`}
-    let txt='';const hd=bytes.subarray(0,Math.min(bytes.length,131072));for(let i=0;i<hd.length;i+=8192)txt+=String.fromCharCode.apply(null,hd.subarray(i,i+8192));
-    const aiM=txt.match(/ElevenLabs|Resemble\.?ai|Murf\.ai|Play\.?ht|WellSaid|Speechify|Descript|VALL-?E|so-vits|RVC|Tortoise|Bark AI/i),edM=txt.match(/Audacity|Adobe Audition|FL Studio|GarageBand|REAPER|ocenaudio|Lavf[\d.]*|LAME[\d.]*/i);
+    let txt='';const hd=bytes.subarray(0,Math.min(bytes.length,131072));for(let i=0;i<hd.length;i+=8192)txt+=String.fromCharCode.apply(null,hd.subarray(i,i+8192));const SG=sigScan(bytes);
+    const aiM=SG.ai?[SG.ai]:txt.match(/ElevenLabs|Resemble\.?ai|Murf\.ai|Play\.?ht|WellSaid|Speechify|VALL-?E|so-vits|Tortoise|Bark AI/i),edM=txt.match(/Audacity|Adobe Audition|FL Studio|GarageBand|REAPER|ocenaudio|Lavf[\d.]*|LAME[\d.]*/i);
     const meS=aiM?1:edM?(/lavf|lame/i.test(edM[0])?.25:.45):.15,meD=aiM?`AI voice tool signature found in the file: "${aiM[0]}".`:edM?`Processed or saved by ${edM[0]}${/lavf|lame/i.test(edM[0])?' (a converter; common for shared audio)':''}.`:'No editing-tool or AI-tool signature found in the file.';
     aStep('fuse');await tick();
     const C=[{k:'bw',name:'Bandwidth & source consistency',w:.25,s:bwS,d:bwD},{k:'spl',name:'Splice & edit detection',w:.25,s:spS,d:spD},{k:'sil',name:'Room-noise presence',w:.15,s:silS,d:silD},{k:'pit',name:'Voice pitch naturalness',w:.2,s:piS,d:piD},{k:'meta',name:'Metadata & provenance',w:.15,s:meS,d:meD}];
-    let sc=C.reduce((a,c)=>a+c.w*c.s,0);if(C.slice(0,4).filter(c=>c.s>=.6).length>=2)sc=Math.max(sc,.8);if(aiM)sc=Math.max(sc,.92);
-    A.checks=C;A.score=Math.round(clamp(sc)*100);A.verdict=A.score>=60?['Likely manipulated','var(--crit)','crit']:A.score>=35?['Inconclusive: needs review','var(--warn)','warn']:['Likely authentic','var(--sig)','ok'];
+    let sc=C.reduce((a,c)=>a+c.w*c.s,0);if(C.slice(0,4).filter(c=>c.s>=.6).length>=2)sc=Math.max(sc,.8);if(aiM)sc=Math.max(sc,SG.c2pa?.97:.95);
+    A.checks=C;A.score=Math.round(clamp(sc)*100);A.verdict=aiM?['AI-generated audio','var(--crit)','crit']:A.score>=60?['Likely manipulated','var(--crit)','crit']:A.score>=35?['Inconclusive: needs review','var(--warn)','warn']:['Likely authentic','var(--sig)','ok'];
     A.win=[];for(let w=0;w<nW;w++)A.win.push({t:w,s:Math.max(lowW[w]?.85:0,flatW[w]?.7:0,clamp(silW[w]*2),splices.includes(w)?1:0,clicks.some(t=>t>=w&&t<w+1)?.9:0)});
     Object.assign(A,{splices,clicks,cut:gCut,maxC,lowW,flatW,res:true});
     drawSpec(x,SP,nF,nb,binHz);renderAudio();logExam('Audio',name,hash,A.score,A.verdict[0],A.verdict[2]);
@@ -848,7 +853,7 @@ function renderReport(){
       ${vbox(A.verdict[0],A.verdict[2],A.score)}<figure style="margin:12px 0"><img style="width:100%;border-radius:6px" src="${$('#spec').toDataURL('image/jpeg',.85)}" alt="Spectrogram"><figcaption style="font-size:12.5px;color:#5b665e">Fig ${fig++}. Spectrogram with splice points (red) and source changes (shaded)</figcaption></figure>
       ${ctab(A.checks)}<h4>Findings</h4><ol>${A.finds.map(x=>`<li>${x}</li>`).join('')}</ol>`}
     if(k==='vid'){const top=[...V.frames].sort((a,b)=>b.s-a.s).slice(0,4);html+=`<h3 class="exh">${X}: Video</h3><table><tbody><tr><th>File</th><td>${esc(V.res.name)}</td><th>Duration</th><td>${V.res.dur.toFixed(1)} s · ${fmtB(V.res.size)}</td></tr><tr><th>SHA-256</th><td colspan="3"><code>${V.res.hash}</code></td></tr></tbody></table>
-      ${vbox(V.res.label[0],V.res.label[1],V.res.score)}<p>${V.res.flagged} of ${V.res.n} sampled frames exceeded the inconsistency threshold. Highest-scoring frames:</p><div class="rgrid" style="grid-template-columns:repeat(4,minmax(0,1fr))">${top.map(f=>`<figure><img src="${f.thumb}" alt="Frame"><figcaption>${f.t.toFixed(1)} s · score ${Math.round(f.s*100)}</figcaption></figure>`).join('')}</div>`}});
+      ${vbox(V.res.label[0],V.res.label[1],V.res.score)}<p>${V.res.ai?`AI-generator signature found in the file: <b>${esc(V.res.ai)}</b>. `:''}${V.res.flagged} of ${V.res.n} sampled frames exceeded the inconsistency threshold. Highest-scoring frames:</p><div class="rgrid" style="grid-template-columns:repeat(4,minmax(0,1fr))">${top.map(f=>`<figure><img src="${f.thumb}" alt="Frame"><figcaption>${f.t.toFixed(1)} s · score ${Math.round(f.s*100)}</figcaption></figure>`).join('')}</div>`}});
   $('#rep').innerHTML=`<div class="class">RESTRICTED · FOR OFFICIAL USE</div>
   <div class="rhead"><div class="org"><img src="${CREST}" alt="School crest"><div><small>Nigerian Army Cyber Warfare School</small><h2>Media Forensic Examination Report</h2><div class="muted">TRUESIGHT Deepfake &amp; Media Forensics Analyzer</div></div></div><div style="text-align:right"><b>Case ${stamp(first.time,first.hash)}</b><div class="muted">${new Date().toLocaleString('en-GB')}</div></div></div>
   <table><tbody><tr><th>Examiner</th><td>${v('fExam')}</td><th>Unit</th><td>${v('fUnit')}</td></tr><tr><th>Requested by</th><td>${v('fReq')}</td><th>Exhibits</th><td>${ex.length}</td></tr></tbody></table>
