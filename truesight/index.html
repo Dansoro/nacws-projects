@@ -299,7 +299,7 @@ audio{width:100%;margin:4px 0 8px}
     <div class="card"><h3>Audio scan</h3><p>Voice notes are checked for joins between recordings (jumps in background noise and bandwidth, edit clicks), perfect digital silence, robotic flat pitch and AI voice-tool signatures.</p></div>
     <div class="card"><h3>Video frame scan</h3><p>Frames are sampled across a clip and compared with each other. Face-swap deepfakes often produce frames whose compression and noise depart from the rest of the video.</p></div>
   </div>
-  <div class="card" style="margin-top:14px"><h3 style="font-size:16.5px;margin-bottom:6px">Limits the examiner must state</h3><ul class="muted" style="margin:0;padding-left:20px;display:grid;gap:6px"><li>Results are forensic indicators, not proof. Heavy recompression (WhatsApp, Facebook) can hide edits and can also create false alarms.</li><li>Missing metadata is normal for images shared on social media and does not by itself mean manipulation.</li><li>TRUESIGHT does not yet include a trained neural-network deepfake detector. That is the planned next phase, added alongside these checks.</li><li>Audio checks look for splicing and generator traces; a high-quality voice clone recorded in one take can still pass. Confirm the speaker through a known channel.</li><li>A "Likely manipulated" verdict should lead to further investigation and source verification, not to action on its own.</li></ul></div>
+  <div class="card" style="margin-top:14px"><h3 style="font-size:16.5px;margin-bottom:6px">Limits the examiner must state</h3><ul class="muted" style="margin:0;padding-left:20px;display:grid;gap:6px"><li>To avoid false alarms on genuine photos, TRUESIGHT only flags compact, clearly isolated anomalies. Copied regions and crude pastes are caught; a subtle splice that has been recompressed (for example by WhatsApp) can pass.</li><li>Screenshots, graphics and documents are not camera photos: photo checks are switched off for them and only metadata is judged.</li><li>Results are forensic indicators, not proof. Heavy recompression (WhatsApp, Facebook) can hide edits and can also create false alarms.</li><li>Missing metadata is normal for images shared on social media and does not by itself mean manipulation.</li><li>TRUESIGHT does not yet include a trained neural-network deepfake detector. That is the planned next phase, added alongside these checks.</li><li>Audio checks look for splicing and generator traces; a high-quality voice clone recorded in one take can still pass. Confirm the speaker through a known channel.</li><li>A "Likely manipulated" verdict should lead to further investigation and source verification, not to action on its own.</li></ul></div>
 </section>
 </main>
 <style>@media(max-width:880px){.intake,.bench,.lower,.vgrid{grid-template-columns:minmax(0,1fr)}.pills .pill:nth-child(2){display:none}}
@@ -383,6 +383,8 @@ function metadata(bytes){
   m.ai=ai?ai[0].replace(/\0/g,''):null;m.editor=edit?edit[0]:null;m.score=s;m.why=why;return m}
 
 /* ---------- analysers ---------- */
+function ringMed(a,bw,bh,R){const out=new Float32Array(a.length),t=[];for(let y=0;y<bh;y++)for(let x=0;x<bw;x++){t.length=0;for(let dy=-R;dy<=R;dy++)for(let dx=-R;dx<=R;dx++){if(Math.max(Math.abs(dx),Math.abs(dy))<R-1)continue;const Y=y+dy,X=x+dx;if(Y>=0&&Y<bh&&X>=0&&X<bw)t.push(a[Y*bw+X])}out[y*bw+x]=median(t)}return out}
+function bigCluster(F,bw,bh){const seen=new Uint8Array(F.length);let best=0;for(let i=0;i<F.length;i++){if(!F[i]||seen[i])continue;const st=[i];seen[i]=1;let c=0;while(st.length){const k=st.pop();c++;const x=k%bw,y=k/bw|0;for(const[dx,dy]of[[1,0],[-1,0],[0,1],[0,-1]]){const X=x+dx,Y=y+dy,q=Y*bw+X;if(X>=0&&Y>=0&&X<bw&&Y<bh&&F[q]&&!seen[q]){seen[q]=1;st.push(q)}}}best=Math.max(best,c)}return best/(F.length||1)}
 function grayOf(d,W,H){const g=new Float32Array(W*H);for(let i=0,j=0;i<g.length;i++,j+=4)g[i]=.299*d[j]+.587*d[j+1]+.114*d[j+2];return g}
 async function ela(cv){
   const W=cv.width,H=cv.height,b=await toBlob(cv,'image/jpeg',.9),url=URL.createObjectURL(b),im=await loadImg(url);URL.revokeObjectURL(url);
@@ -391,11 +393,11 @@ async function ela(cv){
   for(let i=0,j=0;i<e.length;i++,j+=4)e[i]=Math.max(Math.abs(a[j]-r[j]),Math.abs(a[j+1]-r[j+1]),Math.abs(a[j+2]-r[j+2]));
   const bw=W/B|0,bh=H/B|0,bm=new Float32Array(bw*bh);
   for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){let s=0;for(let y=0;y<B;y++){const o=(by*B+y)*W+bx*B;for(let k=0;k<B;k++)s+=e[o+k]}bm[by*bw+bx]=s/(B*B)}
-  const med=median(bm),thr=Math.max(med*3,med+3),flag=new Uint8Array(bm.length);let n=0;
-  bm.forEach((v,i)=>{if(v>thr){flag[i]=1;n++}});
-  const frac=n/bm.length,img=new ImageData(W,H),mx=Math.max(thr*1.6,6);
+  const med=median(bm),thr=Math.max(med*3,med+3),rm=ringMed(bm,bw,bh,5),flag=new Uint8Array(bm.length);let n=0;
+  bm.forEach((v,i)=>{if((v+.5)/(rm[i]+.5)>3&&v>med+2){flag[i]=1;n++}});
+  const frac=n/bm.length,big=bigCluster(flag,bw,bh),global=frac>.06,img=new ImageData(W,H),mx=Math.max(thr*1.6,6);
   for(let i=0,j=0;i<e.length;i++,j+=4){const v=clamp(e[i]/mx)*255;img.data[j]=v*.55;img.data[j+1]=v;img.data[j+2]=v*.75;img.data[j+3]=255}
-  return{score:clamp((frac-.004)/.03),frac,med,bm,flag,bw,bh,img}}
+  return{score:global?0:clamp((big-.004)/.012)*clamp((frac?big/frac:0)/.5),frac,big,global,med,bm,flag,bw,bh,img}}
 function noise(g,W,H){
   const bw=W/B|0,bh=H/B|0,lev=new Float32Array(bw*bh),tmp=new Float32Array(B*B);
   for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){let k=0;for(let y=by*B;y<by*B+B;y++){if(y<1||y>=H-1)continue;for(let x=bx*B;x<bx*B+B;x++){if(x<1||x>=W-1)continue;const i=y*W+x;tmp[k++]=Math.abs(4*g[i]-g[i-1]-g[i+1]-g[i-W]-g[i+W])}}
@@ -425,11 +427,11 @@ function cloneDetect(g,W,H){
     let dx=P[2*b]-P[2*a],dy=P[2*b+1]-P[2*a+1];if(dx*dx+dy*dy<48*48)continue;if(dx<0||(dx===0&&dy<0)){dx=-dx;dy=-dy}
     const key=dx+','+dy;if(!votes.has(key))votes.set(key,[]);votes.get(key).push(a,b)}
   let best=0,bestKey=null;const keep=[];
-  for(const[k,v]of votes){const n=v.length/2;if(n>best){best=n;bestKey=k}}for(const v of votes.values())if(v.length/2>=Math.max(14,best*.3))keep.push(v)
+  for(const[k,v]of votes){const n=v.length/2;if(n>best){best=n;bestKey=k}}for(const v of votes.values())if(v.length/2>=Math.max(25,best*.3))keep.push(v)
   const mask=new Uint8Array(W*H);
   for(const v of keep)for(let i=0;i<v.length;i++){const x0=P[2*v[i]],y0=P[2*v[i]+1];for(let y=y0;y<y0+B;y++)mask.fill(1,y*W+x0,y*W+x0+B)}
   let area=0;for(let i=0;i<mask.length;i++)area+=mask[i];
-  return{score:keep.length?clamp((best-10)/45):0,pairs:best,shift:bestKey,mask,area:area/(W*H)}}
+  return{score:keep.length?clamp((best-25)/40):0,pairs:best,shift:bestKey,mask,area:area/(W*H)}}
 function fft1(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
   for(let len=2;len<=n;len<<=1){const a=-2*Math.PI/len,wr=Math.cos(a),wi=Math.sin(a),h=len>>1;for(let i=0;i<n;i+=len){let cr=1,ci=0;for(let k=0;k<h;k++){const p=i+k,q=p+h,vr=re[q]*cr-im[q]*ci,vi=re[q]*ci+im[q]*cr;re[q]=re[p]-vr;im[q]=im[p]-vi;re[p]+=vr;im[p]+=vi;const t=cr*wr-ci*wi;ci=cr*wi+ci*wr;cr=t}}}}
 function spectrum(g,W,H,isJpeg){
@@ -514,23 +516,31 @@ async function examine(blob,name,source){
   $('#scan').classList.remove('on');busy=false}
 
 function fuse(){
+  const e=S.ela,nz=S.noise,bw=e.bw,bh=e.bh,corr=new Uint8Array(nz.flag.length);let ov=0;
+  for(let i=0;i<corr.length;i++){if(!nz.flag[i])continue;const x=i%bw,y=i/bw|0;let hit=S.cm.score>=.3&&S.cm.mask[Math.min(S.H-1,y*B+8)*S.W+Math.min(S.W-1,x*B+8)];
+    for(let dy=-1;dy<=1&&!hit;dy++)for(let dx=-1;dx<=1&&!hit;dx++){const X=x+dx,Y=y+dy;if(X>=0&&Y>=0&&X<bw&&Y<bh&&e.flag[Y*bw+X]&&e.score>=.2)hit=1}
+    if(hit){corr[i]=1;ov++}}
+  nz.corr=corr;nz.ov=ov;nz.score=clamp((ov-2)/4);
+  S.graphic=nz.M<.3&&!S.meta.ai;
+  if(S.graphic){e.score=0;nz.score=0;S.cm.score=0}
+  const NA='Not applicable: this looks like a screenshot, graphic or document, not a camera photo.';
   const C=[
-    {k:'ela',name:'Error level analysis',w:.25,s:S.ela.score,d:S.ela.score>=.2?`${(S.ela.frac*100).toFixed(1)}% of the image compresses differently from the rest, a sign of pasted content.`:'Compression error is even across the image.'},
-    {k:'noise',name:'Noise consistency',w:.2,s:S.noise.score,d:S.noise.score>=.2?`${(S.noise.frac*100).toFixed(1)}% of blocks carry sensor noise that doesn't match their surroundings.`:'Sensor noise is consistent with a single capture.'},
-    {k:'cm',name:'Clone detection',w:.2,s:S.cm.score,d:S.cm.score>.3?`${S.cm.pairs} matching blocks copied across the image (offset ${S.cm.shift.replace(',',' px, ')} px).`:'No copied regions found.'},
+    {k:'ela',name:'Error level analysis',w:.25,s:S.ela.score,d:S.graphic?NA:S.ela.score>=.2?`A compact area (${(S.ela.big*100).toFixed(1)}% of the image) compresses differently from its surroundings, a sign of pasted content.`:S.ela.global?'Compression error varies with the picture content across the whole image, which is normal; no isolated pasted area found.':'Compression error is even across the image.'},
+    {k:'noise',name:'Noise consistency',w:.2,s:S.noise.score,d:S.graphic?NA:S.noise.score>=.2?`${S.noise.ov} blocks with mismatched sensor noise sit exactly where other checks found an edit.`:S.noise.frac>.08?'Sensor noise varies naturally between smooth and textured areas; no anomaly confirmed by the other checks.':'Sensor noise is consistent with a single capture.'},
+    {k:'cm',name:'Clone detection',w:.2,s:S.cm.score,d:S.graphic?NA:S.cm.score>.3?`${S.cm.pairs} matching blocks copied across the image (offset ${S.cm.shift.replace(',',' px, ')} px).`:'No copied regions found.'},
     {k:'fft',name:'Frequency spectrum',w:.15,s:S.fft.score,d:!S.fft.N?'Image too small for spectral analysis.':S.fft.score>=.35?`${S.fft.peaks.length} periodic peaks: grid artefacts typical of AI upsampling.`:'No abnormal periodic patterns.'},
     {k:'meta',name:'Metadata & provenance',w:.2,s:S.meta.score,d:S.meta.why}];
   let s=C.reduce((a,c)=>a+c.w*c.s,0);
-  if(Math.max(S.ela.score,S.noise.score,S.cm.score)>=.85)s=Math.max(s,.68);
+  if(Math.max(S.ela.score,S.cm.score)>=.85)s=Math.max(s,.68);
   if(S.cm.score>=.6&&(S.ela.score>=.6||S.noise.score>=.6))s=Math.max(s,.82);
   if(S.meta.ai)s=Math.max(s,.92);
   S.checks=C;S.score=Math.round(clamp(s)*100);
-  S.verdict=S.score>=60?['Likely manipulated','var(--crit)','crit']:S.score>=35?['Inconclusive: needs review','var(--warn)','warn']:['Likely authentic','var(--sig)','ok'];
+  S.verdict=S.graphic?['Not a camera photo','var(--warn)','warn']:S.score>=60?['Likely manipulated','var(--crit)','crit']:S.score>=35?['Inconclusive: needs review','var(--warn)','warn']:['Likely authentic','var(--sig)','ok'];
   buildHeat()}
 
 function buildHeat(){
   const{W,H,cv}=S,base=cv.getContext('2d').getImageData(0,0,W,H),img=new ImageData(W,H),e=S.ela,n=S.noise,m=S.cm.mask,bw=e.bw,bh=e.bh,sus=new Float32Array(bw*bh);
-  for(let i=0;i<sus.length;i++)sus[i]=Math.max(e.flag[i]&&S.ela.score>.15?.85:0,n.flag[i]&&S.noise.score>.15?.75:0);
+  for(let i=0;i<sus.length;i++)sus[i]=Math.max(e.flag[i]&&S.ela.score>.15?.85:0,n.corr&&n.corr[i]&&S.noise.score>.15?.75:0);
   if(S.cm.score>=.3)for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++)if(m[(by*B+8)*W+bx*B+8])sus[by*bw+bx]=1;
   const seen=new Uint8Array(sus.length),boxes=[];
   for(let i=0;i<sus.length;i++){if(sus[i]<.6||seen[i])continue;const st=[i],mem=[];seen[i]=1;let x0=1e9,y0=1e9,x1=-1,y1=-1,c=0;
@@ -558,7 +568,8 @@ function renderResults(){
   if(S.boxes.length)f.push(`${S.boxes.length} suspicious region${S.boxes.length>1?'s':''} marked on the suspicion map (${S.boxes.map((b,i)=>'Region '+'ABCDEF'[i]).join(', ')}).`);
   S.checks.filter(c=>c.s>=.2).sort((a,b)=>b.s-a.s).forEach(c=>f.push(`<b>${c.name}:</b> ${esc(c.d)}`));
   if(S.meta.quality)f.push(`JPEG quality estimated at ${S.meta.quality}%${S.meta.quality<80?', which suggests the image has been recompressed (e.g. shared through social media)':''}.`);
-  f.push(S.score>=60?'Recommendation: treat as manipulated. Do not circulate; trace the original source and escalate for verification.':S.score>=35?'Recommendation: inconclusive. Obtain the original file from the source and re-examine.':'Recommendation: no evidence of manipulation found. Confirm the source before relying on the image.');
+  if(S.graphic)f.unshift('This file looks like a screenshot, graphic or document rather than a camera photo. Photo forensic checks (error level, noise, clone) do not apply to it, so only the metadata was judged. To check a screenshot of a chat or post, find and examine the original photo or video it shows.');
+  f.push(S.graphic?'Recommendation: verify the content through its original source.':S.score>=60?'Recommendation: treat as manipulated. Do not circulate; trace the original source and escalate for verification.':S.score>=35?'Recommendation: inconclusive. Obtain the original file from the source and re-examine.':'Recommendation: no evidence of manipulation found. Confirm the source before relying on the image.');
   $('#finds').innerHTML=f.map(x=>`<li>${x}</li>`).join('');
   const ex=S.meta.exif,rows=[['File',esc(S.name)],['Source',esc(S.source)],['Format',S.meta.fmt+(S.meta.quality?` · quality ≈${S.meta.quality}%`:'')],['Dimensions',`${S.ow} × ${S.oh} px`],['Size',fmtB(S.size)],['SHA-256',`<code>${S.hash}</code>`],['Camera',esc([ex.Make,ex.Model].filter(Boolean).join(' ')||'Not recorded')],['Captured',esc(ex.DateTimeOriginal||'Not recorded')],['Software',esc(ex.Software||S.meta.editor||'Not recorded')],['GPS',ex.GPS?'Present in file':'None'],['AI signature',S.meta.ai?`<span class="tag t-crit">${esc(S.meta.ai)}</span>`:'<span class="tag t-ok">None found</span>'],['Examined',S.time.toLocaleString('en-GB')]];
   $('#meta').innerHTML='<tbody>'+rows.map(r=>`<tr><th>${r[0]}</th><td>${r[1]}</td></tr>`).join('')+'</tbody>';
