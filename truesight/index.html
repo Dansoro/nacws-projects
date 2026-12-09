@@ -367,19 +367,20 @@ function metadata(bytes){
       p+=2+len}}
   else if(bytes[0]===0x89&&bytes[1]===0x50)m.fmt='PNG';
   else if(String.fromCharCode(...bytes.subarray(8,12))==='WEBP')m.fmt='WebP';
-  const head=bytes.subarray(0,Math.min(bytes.length,262144)),tail=bytes.subarray(Math.max(0,bytes.length-65536));
-  let txt='';for(const part of [head,tail])for(let i=0;i<part.length;i+=8192)txt+=String.fromCharCode.apply(null,part.subarray(i,i+8192));
-  const ai=txt.match(/Stable[ -]?Diffusion|Midjourney|DALL[·· -]?E|Adobe Firefly|trainedAlgorithmicMedia|ComfyUI|NovelAI|Imagen|Leonardo\.Ai|Ideogram|FLUX\.1|"workflow"|parameters\0|Negative prompt/i);
+  const all=bytes.subarray(0,Math.min(bytes.length,41943040));
+  let txt='';for(let i=0;i<all.length;i+=8192)txt+=String.fromCharCode.apply(null,all.subarray(i,i+8192));
+  const ai=txt.match(/compositeWithTrainedAlgorithmicMedia|trainedAlgorithmicMedia|ChatGPT|OpenAI|DALL[·· -]?E|gpt-image|GPT-4o|Adobe Firefly|Firefly|Midjourney|Stable[ -]Diffusion|stable-diffusion|ComfyUI|NovelAI|Imagen|Gemini|SynthID|Google AI|Microsoft Designer|Bing Image Creator|Meta AI|Leonardo\.Ai|Ideogram|FLUX\.1|Runway|Kling|Negative prompt|"workflow"|parameters\0/);
   const ed=(m.exif.Software||'')+' '+txt.slice(0,131072);
   const edit=ed.match(/Adobe Photoshop|Photoshop|GIMP|Lightroom|Snapseed|PicsArt|Canva|FaceApp|Facetune|Remini|Pixelmator|Affinity Photo|Meitu|CapCut|Paint\.NET/i);
   m.c2pa=/c2pa|jumbf/i.test(txt);
   let s,why;
-  if(ai){s=1;why=`AI-generator signature found in the file: "${ai[0].replace(/\0/g,'')}".`}
+  if(ai){s=1;why=`AI-generator signature found in the file: "${ai[0].replace(/\0/g,'')}"${m.c2pa?', recorded in its Content Credentials (C2PA)':''}. This image was made or altered with AI.`}
   else if(edit){s=.65;why=`Editing software recorded in the file: ${edit[0]}.`}
   else if(m.exif.Make||m.exif.Model){s=.05;why=`Camera data present (${[m.exif.Make,m.exif.Model].filter(Boolean).join(' ')}), no editing software recorded.`}
   else{s=m.fmt==='JPEG'?.35:.3;why='No camera metadata. Common for images shared on social media; the original source cannot be confirmed.'}
   if(m.exif.DateTimeOriginal&&m.exif.ModifyDate&&m.exif.DateTimeOriginal!==m.exif.ModifyDate){s=Math.max(s,.45);why+=' File was modified after capture ('+m.exif.ModifyDate+').'}
-  if(m.c2pa)why+=' Content Credentials (C2PA) manifest present: check it with a C2PA verifier.';
+  if(m.c2pa&&!ai){s=Math.max(s,.5);why+=' Content Credentials (C2PA) found: the file carries a record of how it was made. Check it at contentcredentials.org/verify.'}
+  if(!ai&&!m.c2pa&&!(m.exif.Make||m.exif.Model))why+=' If you suspect AI, find the original file: screenshots and WhatsApp remove AI labels.';
   m.ai=ai?ai[0].replace(/\0/g,''):null;m.editor=edit?edit[0]:null;m.score=s;m.why=why;return m}
 
 /* ---------- analysers ---------- */
@@ -535,7 +536,7 @@ function fuse(){
   if(S.cm.score>=.6&&(S.ela.score>=.6||S.noise.score>=.6))s=Math.max(s,.82);
   if(S.meta.ai)s=Math.max(s,.92);
   S.checks=C;S.score=Math.round(clamp(s)*100);
-  S.verdict=S.graphic?['Not a camera photo','var(--warn)','warn']:S.score>=60?['Likely manipulated','var(--crit)','crit']:S.score>=35?['Inconclusive: needs review','var(--warn)','warn']:['Likely authentic','var(--sig)','ok'];
+  S.verdict=S.meta.ai?['AI-generated image','var(--crit)','crit']:S.graphic?['Not a camera photo','var(--warn)','warn']:S.score>=60?['Likely manipulated','var(--crit)','crit']:S.score>=35?['Inconclusive: needs review','var(--warn)','warn']:['Likely authentic','var(--sig)','ok'];
   buildHeat()}
 
 function buildHeat(){
